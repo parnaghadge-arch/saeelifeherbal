@@ -45,10 +45,10 @@ if ($format !== '') {
     $type = (string) Request::query('type', 'commissions');
     $rows = [];
     if ($type === 'payouts') {
-        $head = ['Date', 'Request', 'Source', 'Gross', 'Deduction', 'TDS', 'Fee', 'Net', 'Status', 'UTR', 'Paid date'];
+        $head = ['Date', 'Request', 'Source', 'Mode', 'Gross', 'Deduction', 'TDS', 'Fee', 'Net', 'Status', 'UTR', 'Paid date'];
         foreach ($payoutRows as $r) {
             $statusLabel = (string) $r['status'] === 'processing' ? 'In Progress' : ucfirst((string) $r['status']);
-            $rows[] = [format_date((string) $r['created_at'], 'd-m-Y'), $r['request_code'], ucfirst((string) ($r['source'] ?? 'manual')), $r['amount'], $r['deduction_amount'], $r['tds_amount'] ?? 0, $r['admin_charges'] ?? 0, $r['net_amount'], $statusLabel, (string) ($r['utr_number'] ?? ''), !empty($r['paid_at']) ? format_date((string) $r['paid_at'], 'd-m-Y') : ''];
+            $rows[] = [format_date((string) $r['created_at'], 'd-m-Y'), $r['request_code'], ucfirst((string) ($r['source'] ?? 'manual')), ucwords(str_replace('_', ' ', (string) ($r['payment_mode'] ?? 'bank_transfer'))), $r['amount'], $r['deduction_amount'], $r['tds_amount'] ?? 0, $r['admin_charges'] ?? 0, $r['net_amount'], $statusLabel, (string) ($r['utr_number'] ?? ''), !empty($r['paid_at']) ? format_date((string) $r['paid_at'], 'd-m-Y') : ''];
         }
         $title = 'Payout statement';
     } else {
@@ -153,7 +153,7 @@ require __DIR__ . '/includes/layout.php';
       <?php foreach ($payoutRows as $r): ?>
         <tr>
           <td data-label="Date" class="small"><?= e(format_date((string) $r['created_at'], 'd M Y')) ?></td>
-          <td data-label="Request" class="small fw-semibold"><?= e((string) $r['request_code']) ?><div class="text-muted fw-normal"><?= (string) (($r['source'] ?? 'manual') === 'auto' ? 'Auto' : 'Manual') ?></div></td>
+          <td data-label="Request" class="small fw-semibold"><?= e((string) $r['request_code']) ?><div class="text-muted fw-normal"><?= (string) (($r['source'] ?? 'manual') === 'auto' ? 'Auto' : 'Manual') ?> · <?= e(ucwords(str_replace('_', ' ', (string) ($r['payment_mode'] ?? 'bank_transfer')))) ?></div></td>
           <td data-label="Gross" class="text-end small"><?= money((float) $r['amount']) ?></td>
           <td data-label="Net" class="text-end fw-semibold small"><?= money((float) $r['net_amount']) ?></td>
           <td data-label="Status"><?= status_badge((string) $r['status']) ?></td>

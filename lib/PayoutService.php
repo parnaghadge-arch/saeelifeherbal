@@ -607,6 +607,20 @@ final class PayoutService
         if ($purchaseBlocker !== null) {
             return ['ok' => false, 'message' => 'This payout cannot be paid yet: ' . $purchaseBlocker];
         }
+        // Cash over the counter is allowed irrespective of KYC and bank details; every
+        // other mode keeps the same gates the payout report enforces.
+        if ($mode !== 'cash') {
+            $member = $this->db->first('SELECT kyc_status FROM members WHERE id = :id', ['id' => (int) $request['member_id']]);
+            if ((int) $this->settings['require_kyc'] === 1 && (string) ($member['kyc_status'] ?? '') !== 'approved') {
+                return ['ok' => false, 'message' => 'Bank / UPI payments need approved KYC. Pay by cash over the counter to settle irrespective of KYC and bank details.'];
+            }
+            if ((int) $this->settings['require_verified_bank'] === 1) {
+                $bank = $this->primaryBank((int) $request['member_id']);
+                if (!$bank || (string) $bank['status'] !== 'verified') {
+                    return ['ok' => false, 'message' => 'Bank / UPI payments need a verified bank account. Pay by cash over the counter to settle irrespective of KYC and bank details.'];
+                }
+            }
+        }
         $this->db->transaction(function (Database $db) use ($request, $requestId, $utr, $proofPath, $mode) {
             $memberId = (int) $request['member_id'];
             $net = (float) $request['net_amount'];
@@ -658,6 +672,29 @@ final class PayoutService
                 $remaining -= $take;
                 $account = $wallet->account($memberId);
             }
+            // Withhold the admin charges + TDS as well: the statement shows them as
+            // deducted from the gross, so they must actually leave the member's balance
+            // (the net debit above only moves what is handed over to the member).
+            $deductionPaise = MlmCommissionEngine::toPaise((float) ($request['deduction_amount'] ?? 0));
+            foreach ($order as $type) {
+                if ($deductionPaise <= 0) {
+                    break;
+                }
+                $balancePaise = MlmCommissionEngine::toPaise((float) $account[$type . '_balance']);
+                if ($balancePaise <= 0) {
+                    continue;
+                }
+                $take = min($balancePaise, $deductionPaise);
+                $wallet->post($memberId, $type, $take / 100, [
+                    'direction' => 'debit',
+                    'reference_type' => 'payout',
+                    'reference_id' => $requestId,
+                    'status' => 'paid',
+                    'description' => 'Admin charges & TDS withheld from payout ' . $request['request_code'],
+                ]);
+                $deductionPaise -= $take;
+                $account = $wallet->account($memberId);
+            }
             $wallet->recalculate($memberId);
         });
 
@@ -668,6 +705,98 @@ final class PayoutService
             ['link' => 'payouts', 'type' => 'success', 'icon' => 'fa-check-double']);
         Audit::log('payout_paid', 'payouts', 'Payout paid ' . $req['request_code'] . ' UTR ' . $utr, 'payout_request', $requestId);
         return ['ok' => true, 'message' => 'Payout marked as paid. The member can now see Payment Completed with the UTR.'];
+    }
+
+    /**
+     * Pay out the member's whole available balance right away (cash over the counter or
+     * another immediate mode). Cash is allowed irrespective of KYC and bank details; the
+     * deduction preview (gross -> admin charges + TDS -> net) is what the admin confirms.
+     *
+     * The payment is recorded as a payout request that is paid immediately, so the member's
+     * statement at login shows every detail - gross, deduction breakdown, net, mode,
+     * reference and the date. The settled commission entries are closed so the same money
+     * cannot be handed over twice.
+     */
+    public function payOutBalance(int $memberId, string $mode = 'cash', string $reference = '', string $actor = 'admin'): array
+    {
+        $nothing = static fn (string $m): array => [
+            'ok' => false, 'message' => $m, 'gross' => 0.0, 'deduction' => 0.0,
+            'net' => 0.0, 'remaining' => 0.0, 'request_id' => 0,
+        ];
+        $blocker = MemberService::purchaseBlocker($this->db, $memberId);
+        if ($blocker !== null) {
+            return $nothing('Cannot pay out yet: ' . $blocker);
+        }
+        $wallet = (new WalletService($this->db))->account($memberId);
+        $gross = round((float) ($wallet['available_balance'] ?? 0), 2);
+        if ($gross <= 0) {
+            return $nothing('Nothing is available to pay out.');
+        }
+        $calc = $this->computeDeductions($gross);
+        if ($reference === '') {
+            $reference = 'CASH-' . date('ymd-His');
+        }
+        $member = $this->db->first('SELECT kyc_status FROM members WHERE id = :id', ['id' => $memberId]);
+        $now = date('Y-m-d H:i:s');
+        $requestCode = Sequence::code('PAY', 'payout');
+        $requestId = $this->db->insert('payout_requests', $this->db->filterColumns('payout_requests', [
+            'request_code' => $requestCode,
+            'member_id' => $memberId,
+            'amount' => $calc['gross'],
+            'deduction_amount' => $calc['deduction'],
+            'tds_amount' => $calc['tds'],
+            'admin_charges' => $calc['admin_charges'],
+            'net_amount' => $calc['net'],
+            'status' => 'pending',
+            'source' => 'manual',
+            'payment_mode' => $mode,
+            'kyc_snapshot' => json_encode(['status' => $member['kyc_status'] ?? 'not_submitted']),
+            'member_note' => 'Paid over the counter by the accounts team.',
+            'admin_note' => 'Settled by ' . $actor,
+            'requested_at' => $now,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]));
+        // markPaid records the payment itself: payout transaction, wallet debits for the
+        // net and the withheld deductions, member notification and the audit entry.
+        $paid = $this->markPaid($requestId, $reference, null, $mode);
+        if (empty($paid['ok'])) {
+            $this->db->statement('DELETE FROM payout_requests WHERE id = :i', ['i' => $requestId]);
+            (new WalletService($this->db))->recalculate($memberId);
+            return $nothing((string) ($paid['message'] ?? 'Payment failed.'));
+        }
+        // Close the settled commission entries (no per-entry wallet debit - markPaid
+        // already moved the money) so the wallet screen cannot pay them out again.
+        $settled = $this->db->select(
+            "SELECT id, COALESCE(remarks, '') AS remarks FROM commission_transactions
+              WHERE member_id = :m AND status = 'available' AND reversed_amount = 0",
+            ['m' => $memberId]
+        );
+        foreach ($settled as $entry) {
+            $this->db->update('commission_transactions', [
+                'status' => 'paid',
+                'paid_at' => $now,
+                'remittance_reference' => $reference !== '' ? mb_substr($reference, 0, 80) : null,
+                'remarks' => trim($entry['remarks'] . ' | settled via payout ' . $requestCode),
+                'updated_at' => $now,
+            ], 'id = :id', ['id' => (int) $entry['id']]);
+        }
+        (new WalletService($this->db))->recalculate($memberId);
+        return [
+            'ok' => true,
+            'message' => sprintf(
+                'Paid %s of %s (admin charges & TDS withheld: %s) via %s. The member can see the payment statement now.',
+                money($calc['net']),
+                money($calc['gross']),
+                money($calc['deduction']),
+                ucwords(str_replace('_', ' ', $mode))
+            ),
+            'gross' => $calc['gross'],
+            'deduction' => $calc['deduction'],
+            'net' => $calc['net'],
+            'remaining' => (new WalletService($this->db))->availableBalance($memberId),
+            'request_id' => $requestId,
+        ];
     }
 
     /** Dashboard counters for the admin payout screen. */

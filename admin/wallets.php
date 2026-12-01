@@ -7,6 +7,7 @@ admin_require('wallets.view');
 use Saee\Lib\AdminAuth;
 use Saee\Lib\Audit;
 use Saee\Lib\Pager;
+use Saee\Lib\PayoutService;
 use Saee\Lib\Request;
 use Saee\Lib\Security;
 use Saee\Lib\Session;
@@ -23,7 +24,7 @@ if (is_post() && (string) Request::input('action', '') === 'mark_paid' && AdminA
     // debited, so what remains is genuinely still owed.
     Security::verifyCsrf();
     $targetId = Request::int('member_id');
-    $res = $walletService->markMemberCommissionPaid(
+    $res = (new PayoutService($db))->payOutBalance(
         $targetId,
         (string) Request::input('pay_mode', 'cash'),
         trim((string) Request::input('pay_reference', '')),
@@ -204,16 +205,25 @@ require __DIR__ . '/includes/layout.php';
           <div class="small text-danger mt-2"><i class="fa-solid fa-lock me-1"></i><?= e($purchaseBlocked) ?></div>
         <?php endif; ?>
         <?php if (AdminAuth::can('payouts.approve') && $payableCount > 0 && $purchaseBlocked === null): ?>
+          <?php
+            // The payment amount with deductions, shown before anything is paid: the same
+            // fee + TDS rules the payout report uses, applied to the whole balance.
+            $payPreview = (new PayoutService($db))->computeDeductions((float) $payable['total']);
+          ?>
           <hr class="my-3">
           <form method="post"
-                data-confirm="Mark <?= e(money((float) $payable['total'])) ?> across <?= (int) $payableCount ?> commission entr<?= $payableCount === 1 ? 'y' : 'ies' ?> as paid to this member? Their wallet balance will be debited.">
+                data-confirm="Pay <?= e(money($payPreview['net'])) ?> to this member (gross <?= e(money($payPreview['gross'])) ?>, admin charges & TDS <?= e(money($payPreview['deduction'])) ?> withheld)? A payment statement will appear in their account.">
             <?= csrf_field() ?>
             <input type="hidden" name="action" value="mark_paid">
             <input type="hidden" name="member_id" value="<?= (int) $memberId ?>">
             <label class="form-label small mb-1">Pay out available commission</label>
-            <div class="small text-muted mb-2">
-              <?= (int) $payableCount ?> entr<?= $payableCount === 1 ? 'y' : 'ies' ?> · <?= money((float) $payable['total']) ?> ready to hand over
+            <div class="small mb-2">
+              <div class="d-flex justify-content-between"><span class="text-muted">Gross (<?= (int) $payableCount ?> entr<?= $payableCount === 1 ? 'y' : 'ies' ?>)</span><strong><?= money($payPreview['gross']) ?></strong></div>
+              <div class="d-flex justify-content-between"><span class="text-muted">Admin charges</span><strong><?= $payPreview['admin_charges'] > 0 ? '−' . money($payPreview['admin_charges']) : money(0) ?></strong></div>
+              <div class="d-flex justify-content-between"><span class="text-muted">TDS</span><strong><?= $payPreview['tds'] > 0 ? '−' . money($payPreview['tds']) : money(0) ?></strong></div>
+              <div class="d-flex justify-content-between border-top pt-1 mt-1"><span>Net payable to member</span><strong class="text-success fs-6"><?= money($payPreview['net']) ?></strong></div>
             </div>
+            <div class="small text-muted mb-2"><i class="fa-solid fa-circle-info me-1"></i>Cash over the counter is allowed irrespective of KYC and bank details. Bank / UPI payments need approved KYC and a verified bank account. Once marked paid, a payment statement with all details and the date appears at the member login.</div>
             <div class="row g-2">
               <div class="col-6">
                 <select class="form-select form-select-sm" name="pay_mode" aria-label="Payment mode">

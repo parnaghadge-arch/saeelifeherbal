@@ -153,7 +153,7 @@ $progress = $minAmount > 0 ? min(100, (int) round(((float) $summary['available']
       <tbody>
       <?php foreach ($rows as $row): ?>
         <tr>
-          <td data-label="Request" class="small fw-semibold"><?= e((string) $row['request_code']) ?><div class="text-muted fw-normal"><?= (string) (($row['source'] ?? 'manual') === 'auto' ? 'Auto' : 'Manual') ?></div></td>
+          <td data-label="Request" class="small fw-semibold"><?= e((string) $row['request_code']) ?><div class="text-muted fw-normal"><?= (string) (($row['source'] ?? 'manual') === 'auto' ? 'Auto' : 'Manual') ?> · <?= e(ucwords(str_replace('_', ' ', (string) ($row['payment_mode'] ?? 'bank_transfer')))) ?></div></td>
           <td data-label="Date" class="small"><?= e(format_date((string) $row['created_at'], 'd M Y')) ?></td>
           <td data-label="Gross" class="text-end small"><?= money((float) $row['amount']) ?></td>
           <td data-label="Deductions" class="text-end small"><?= (float) $row['deduction_amount'] > 0 ? '−' . money((float) $row['deduction_amount']) : '—' ?></td>

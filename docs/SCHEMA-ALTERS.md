@@ -92,3 +92,20 @@ checkout, so no customer-table changes are needed; partners and customers share 
 `lib/Schema.php` is the schema source of truth and `database/schema.sql` is the bootstrap
 export. Any future schema edit must be applied to **both**, and any query applied by hand to a
 live database must be appended to this document.
+
+## 2. Cash payment to members with deductions + payment statement (2026-11-16)
+
+**No schema changes — nothing to run on the live database.** The cash-payment work reuses the
+existing tables exactly as designed:
+
+| Purpose | Table | Columns used |
+|---|---|---|
+| Payment record (statement row) | `payout_requests` | `amount`, `deduction_amount`, `tds_amount`, `admin_charges`, `net_amount`, `status` (`paid`), `source` (`manual`), `payment_mode` (`cash`), `utr_number`, `paid_at`, `paid_by`, `requested_at`, `kyc_snapshot`, `member_note`, `admin_note` |
+| Settlement transaction | `payout_transactions` | as-is (`mode`, `reference_number`, `processed_at`) |
+| Wallet ledger (net + withheld fee/TDS) | `wallet_transactions` | as-is (`reference_type` = `payout`) |
+| Settled commission entries | `commission_transactions` | `status` (`paid`), `paid_at`, `remittance_reference`, `remarks` |
+
+The member-facing payment statement (`member/payouts.php`, `member/statements.php`) reads
+`payout_requests`, so cash payments appear there automatically with gross, deduction
+breakdown, net, mode, reference and date. `PayoutService::ensureSchema()` already self-heals
+the auto-payout columns on older installs; no new columns were added for this feature.

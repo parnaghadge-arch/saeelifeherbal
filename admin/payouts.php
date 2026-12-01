@@ -150,6 +150,25 @@ require __DIR__ . '/includes/layout.php';
             <button class="btn btn-sm btn-outline-danger text-nowrap">Reject</button>
           </form>
         </div>
+        <?php if (!empty($row['has_purchase']) && AdminAuth::can('payouts.pay')): ?>
+          <form method="post" enctype="multipart/form-data" class="row g-2 mt-2" data-confirm="Mark this payout as paid now? The member will see Payment Completed with this reference.">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="paid">
+            <input type="hidden" name="request_id" value="<?= (int) $row['id'] ?>">
+            <div class="col-6 col-md-4"><input class="form-control form-control-sm" name="utr" placeholder="UTR / receipt reference" required></div>
+            <div class="col-6 col-md-3">
+              <select class="form-select form-select-sm" name="mode">
+                <option value="cash">Cash</option>
+                <option value="bank_transfer">NEFT / IMPS</option>
+                <option value="upi">UPI</option>
+                <option value="cheque">Cheque</option>
+              </select>
+            </div>
+            <div class="col-md-3"><input type="file" name="proof" class="form-control form-control-sm" accept="image/*,application/pdf"></div>
+            <div class="col-md-2"><button class="btn btn-sm btn-primary w-100">Mark paid</button></div>
+            <div class="col-12"><div class="small text-muted">Pay immediately without approval — cash over the counter is allowed irrespective of KYC and bank details. Bank / UPI / cheque need approved KYC and a verified bank account.</div></div>
+          </form>
+        <?php endif; ?>
       <?php elseif (in_array((string) $row['status'], ['approved', 'processing'], true) && AdminAuth::can('payouts.pay')): ?>
         <?php if (empty($row['has_purchase'])): ?>
           <div class="mt-2">
