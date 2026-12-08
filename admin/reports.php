@@ -127,16 +127,21 @@ require __DIR__ . '/includes/layout.php';
   <h2 class="h6 mb-3"><?= e(ucfirst($type)) ?> dataset (<?= count($rows) ?> rows)</h2>
   <div class="table-responsive">
     <table class="table table-sm table-hover align-middle mb-0 data-table">
+      <?php
+        // Always render a matching thead/tbody pair: a body row whose cell count differs
+        // from the header is what triggers DataTables' "Incorrect column count" warning.
+        $headers = $rows ? array_keys($rows[0]) : ['Report'];
+      ?>
+      <thead><tr><?php foreach ($headers as $header): ?><th><?= e(ucwords(str_replace('_', ' ', (string) $header))) ?></th><?php endforeach; ?></tr></thead>
+      <tbody>
       <?php if ($rows): ?>
-        <thead><tr><?php foreach (array_keys($rows[0]) as $header): ?><th><?= e(ucwords(str_replace('_', ' ', (string) $header))) ?></th><?php endforeach; ?></tr></thead>
-        <tbody>
         <?php foreach (array_slice($rows, 0, 100) as $row): ?>
           <tr><?php foreach ($row as $key => $value): ?><td data-label="<?= e(ucwords(str_replace('_', ' ', (string) $key))) ?>" class="small"><?= e(truncate_text((string) $value, 60)) ?></td><?php endforeach; ?></tr>
         <?php endforeach; ?>
-        </tbody>
       <?php else: ?>
-        <tbody><tr><td class="small text-muted">No data for this period.</td></tr></tbody>
+        <tr><td class="small text-muted">No data for this period.</td></tr>
       <?php endif; ?>
+      </tbody>
     </table>
   </div>
 </div>

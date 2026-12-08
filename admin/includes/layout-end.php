@@ -46,6 +46,41 @@ document.getElementById('sidebarBackdrop')?.addEventListener('click', function (
 <script>
 /* Every admin data table gets sorting, search and paging with zero per-page config.
    Tables opt out with class "data-table-plain" (printable reports, exports, etc.). */
+// Normalise body rows to the header column count before DataTables sees them. A ragged
+// row (empty-state message without colspan, conditional column, missing cell) is exactly
+// what triggers DataTables warning tn/18 "Incorrect column count". Lone note rows are
+// dropped instead (DataTables' own "No records" message covers the state), short rows are
+// padded with empty cells, extra cells are trimmed. Exposed on SAEE so it can be tested
+// without booting DataTables. Returns the column count, or 0 when the table has no
+// header (nothing DataTables could manage - callers skip initialisation).
+window.SAEE = window.SAEE || {};
+SAEE.normalizeTableRows = function (table) {
+  var headers = table.querySelectorAll('thead th');
+  var colCount = headers.length;
+  if (colCount === 0) {
+    return 0;
+  }
+  var rows = Array.prototype.slice.call(table.querySelectorAll('tbody tr'));
+  rows.forEach(function (row) {
+    var cells = Array.prototype.slice.call(row.children);
+    // A lone "nothing here yet" cell: either it spans the table (colspan) or the table
+    // has more than one column - in both cases it is a note, not data. (A 1-column
+    // table's regular rows are also single cells - those must stay.)
+    if (cells.length === 1 && (colCount !== 1 || parseInt(cells[0].getAttribute('colspan') || '1', 10) > 1)) {
+      row.parentNode.removeChild(row);
+      return;
+    }
+    while (cells.length < colCount) {
+      var pad = document.createElement('td');
+      row.appendChild(pad);
+      cells.push(pad);
+    }
+    while (cells.length > colCount) {
+      row.removeChild(cells.pop());
+    }
+  });
+  return colCount;
+};
 (function () {
   if (!window.jQuery || !jQuery.fn || !jQuery.fn.DataTable) { return; }
   // matchMedia is missing in a few embedded webviews; without this guard the whole
@@ -57,18 +92,11 @@ document.getElementById('sidebarBackdrop')?.addEventListener('click', function (
     var $t = jQuery(this);
     if (jQuery.fn.DataTable.isDataTable(this)) { return; }
 
-    // A lone "nothing here yet" row whose cell spans every column makes DataTables 2 spin
-    // forever while it tries to map cells to columns (the whole main thread locks up).
-    // Drop those rows first — DataTables' own "No records yet" message covers the state.
-    var colCount = $t.find('thead th').length;
-    if (colCount > 0) {
-      $t.find('tbody tr').each(function () {
-        var cells = this.children;
-        if (cells.length === 1 && parseInt(cells[0].getAttribute('colspan') || '1', 10) >= colCount) {
-          jQuery(this).remove();
-        }
-      });
-    }
+    // Ragged/lone rows make DataTables 2 throw "Incorrect column count" (tn/18) - and a
+    // lone full-width row even spins the main thread forever. Normalise first; tables
+    // without a header cannot be initialised at all and are left as plain markup.
+    var colCount = SAEE.normalizeTableRows(this);
+    if (!colCount) { return; }
 
     var noSort = [];
     $t.find('thead th').each(function (i) {
